@@ -19,6 +19,18 @@ import subprocess
 import sys
 import threading
 import time
+
+# 修复 frida 临时目录（PyInstaller 环境 / %TEMP% 受限时 frida 创建注入目录失败）
+_FRIDA_TMP = r'D:\Temp'
+try:
+    os.makedirs(_FRIDA_TMP, exist_ok=True)
+    os.environ['TEMP'] = _FRIDA_TMP
+    os.environ['TMP'] = _FRIDA_TMP
+    import tempfile
+    tempfile.tempdir = _FRIDA_TMP
+except Exception:
+    pass
+
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
