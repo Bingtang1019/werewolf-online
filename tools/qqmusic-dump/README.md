@@ -75,17 +75,22 @@ hook 点：qmp_ogg.dll!qmp_ov_read_float
 ## GUI（exe 版）
 
 ```
-tools/qqmusic-dump/dist/qqmusic-recorder.exe   # 双击运行（67MB，含 frida 运行时）
+tools/qqmusic-dump/dist/qqmusic-recorder/qqmusic-recorder.exe   # onedir 模式，双击运行
+（注意：必须保持整个 qqmusic-recorder 目录完整——依赖在 _internal\ 中）
 ```
 
-- 界面样式参考 SuzerainGUI：顶部工具栏（输出目录/刷新/检测/高级模式）→ 左侧树导航 + 右侧卡片（状态/录音信息/输出文件/日志）→ 底部按钮栏（开始/停止/转BGM/打开目录）
+**为什么是 onedir 而不是单文件 exe**（2026-12-04）：
+- 本机 onefile 模式报 `Could not create temporary directory!`（PyInstaller 需解压到 %TEMP%，被环境拦截；C 盘仅剩 3.6GB）
+- onedir 无需解压临时目录，启动即用（178MB 目录 / 压缩包 67.6MB）
+
+- 界面样式参考 SuzerainGUI：顶部工具栏（输出目录/刷新/检测/时钟加速）→ 左侧树导航 + 右侧卡片（状态/当前曲目/最近保存/日志）→ 底部按钮栏
 - 首次运行需 QQ音乐已启动；「检测QQ音乐」确认 pid
-- 重新打包：
+- 重新打包（onedir）：
   ```powershell
   cd tools/qqmusic-dump
-  D:\Python\Scripts\pyinstaller.exe --onefile --windowed --name qqmusic-recorder ^
+  D:\Python\Scripts\pyinstaller.exe --onedir --windowed --name qqmusic-recorder ^
     --add-data "C:\Users\dell\Desktop\狼人杀在线版 1.0.0\tools\qqmusic-dump\_hook_js.txt;." ^
-    --distpath dist --workpath build --specpath build qqmusic-recorder.py
+    --distpath dist --workpath build --specpath build --noconfirm qqmusic-recorder.py
   ```
 - 打包产物（dist/ build/ *.spec）不入库（.gitignore）
 

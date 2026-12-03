@@ -24,8 +24,15 @@ foreach ($f in @('qqmusic-recorder.py', '_hook.py', '_hook_js.txt', 'recorder-gu
     if (Test-Path $p) { Copy-Item $p (Join-Path $stage 'qqmusic-dump\') -Force }
 }
 $exe = Join-Path $src 'dist\qqmusic-recorder.exe'
-if (Test-Path $exe) { Copy-Item $exe (Join-Path $stage 'qqmusic-dump\qqmusic-recorder.exe') -Force }
-else { Write-Warning 'exe 不存在——先运行 pyinstaller 打包' }
+$onedir = Join-Path $src 'dist\qqmusic-recorder'
+if (Test-Path $onedir) {
+    # onedir 模式（推荐：不受 %TEMP% 限制）——拷贝整个目录
+    Copy-Item $onedir (Join-Path $stage 'qqmusic-dump\QQ音乐录音器') -Recurse -Force
+} elseif (Test-Path $exe) {
+    Copy-Item $exe (Join-Path $stage 'qqmusic-dump\qqmusic-recorder.exe') -Force
+} else {
+    Write-Warning 'exe 不存在——先运行 pyinstaller 打包'
+}
 
 # 音乐工具三件套
 $mt = Join-Path $root 'tools'
