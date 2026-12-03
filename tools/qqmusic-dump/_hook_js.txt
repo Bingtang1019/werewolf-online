@@ -1,40 +1,86 @@
 function onMsg(msg) { send(msg); }
 
-var state = { channels: 2, rate: 44100, inited: false, frames: 0, calls: 0 };
+var state = { channels: 2, rate: 44100, inited: false, frames: 0, calls: 0, chk: 0, lastVf: null, lastVfTime: 0, track: 0 };
 
-// 读 vorbis_info（qmp_ov_info 返回）→ 拿 channels/rate
+var mod = Process.getModuleByName('qmp_ogg.dll');
+var fnReadFloat = mod.getExportByName('qmp_ov_read_float');
+var fnInfo = mod.getExportByName('qmp_ov_info');
+var fnComment = mod.getExportByName('qmp_ov_comment');
+
+var nativeInfo = new NativeFunction(fnInfo, 'pointer', ['pointer', 'int']);
+var nativeComment = new NativeFunction(fnComment, 'pointer', ['pointer', 'int']);
+
+// ---- 格式读取（vorbis_info: version, channels, rate） ----
 function readInfo(vf) {
   try {
-    var infoFn = Process.getModuleByName('qmp_ogg.dll').getExportByName('qmp_ov_info');
-    var fn = new NativeFunction(infoFn, 'pointer', ['pointer', 'int']);
-    var p = fn(vf, -1);
+    var p = nativeInfo(vf, -1);
     if (p.isNull()) return null;
-    var channels = p.add(4).readS32();
+    var ch = p.add(4).readS32();
     var rate = p.add(8).readS32();
-    return { channels: channels, rate: rate };
-  } catch (e) { return null; }
+    if (ch > 0 && rate > 0) return { channels: ch, rate: rate };
+  } catch (e) {}
+  return null;
 }
 
-var oggMod = Process.getModuleByName('qmp_ogg.dll');
-var readFloat = oggMod.getExportByName('qmp_ov_read_float');
+// ---- 标签读取（vorbis_comment: char **user_comments, int *lengths, int comments） ----
+function readTags(vf) {
+  var tags = {};
+  try {
+    var c = nativeComment(vf, -1);
+    if (c.isNull()) return tags;
+    var arr = c.readPointer();                 // char**
+    var lens = c.add(Process.pointerSize).readPointer();  // int*
+    var n = c.add(Process.pointerSize * 2).readS32();     // comments
+    for (var i = 0; i < n && i < 64; i++) {
+      var sp = arr.add(i * Process.pointerSize).readPointer();
+      if (sp.isNull()) continue;
+      var len = lens.add(i * 4).readS32();
+      if (len <= 0 || len > 4096) continue;
+      var s = sp.readUtf8String(len);
+      var eq = s.indexOf('=');
+      if (eq > 0) {
+        var k = s.slice(0, eq).toUpperCase();
+        var v = s.slice(eq + 1);
+        if (k === 'TITLE' || k === 'ARTIST' || k === 'ALBUM') tags[k] = v;
+      }
+    }
+  } catch (e) { send({ type: 'tag-err', msg: e.message }); }
+  return tags;
+}
 
-Interceptor.attach(readFloat, {
+// ---- 主 hook：解码输出 ----
+Interceptor.attach(fnReadFloat, {
   onEnter: function (args) {
-    this.pcmOut = args[1];          // float*** pcm_channels
+    var vf = args[0];
+    this.vf = vf;
+    this.pcmOut = args[1];
     this.samples = args[2].toInt32();
-    if (!state.inited || (state.chk = (state.chk || 0) + 1) % 500 === 0) {
-      var info = readInfo(args[0]);
-      if (info && info.channels > 0 && info.rate > 0) {
+
+    var now = Date.now();
+    // 切歌检测：vf 变化（且距上次调用 > 1.5s——防暂停/恢复重建误判）
+    if (state.lastVf !== null && !vf.equals(state.lastVf) && (now - state.lastVfTime) > 1500) {
+      state.track++;
+      state.frames = 0;
+      send({ type: 'track-change', track: state.track, reason: 'vf-changed' });
+      state.inited = false;   // 重新读格式
+    }
+    state.lastVf = vf;
+    state.lastVfTime = now;
+
+    // 新轨道/首次：读格式 + 标签
+    if (!state.inited) {
+      var info = readInfo(vf);
+      if (info) {
         if (state.channels !== info.channels || state.rate !== info.rate) {
           send({ type: 'info-change', channels: info.channels, rate: info.rate, old: state.channels + '@' + state.rate });
         }
         state.channels = info.channels;
         state.rate = info.rate;
-        if (!state.inited) {
-          state.inited = true;
-          send({ type: 'info', channels: info.channels, rate: info.rate });
-        }
+        state.inited = true;
+        send({ type: 'info', channels: info.channels, rate: info.rate });
       }
+      var tags = readTags(vf);
+      send({ type: 'tags', title: tags.TITLE || null, artist: tags.ARTIST || null, album: tags.ALBUM || null, track: state.track });
     }
   },
   onLeave: function (ret) {
@@ -44,7 +90,7 @@ Interceptor.attach(readFloat, {
     if (n <= 0) return;
     try {
       var ch = state.channels;
-      var pp = this.pcmOut.readPointer();       // float**
+      var pp = this.pcmOut.readPointer();
       var out = new Int16Array(n * ch);
       for (var c = 0; c < ch; c++) {
         var fp = pp.add(c * Process.pointerSize).readPointer();
@@ -52,7 +98,7 @@ Interceptor.attach(readFloat, {
         for (var i = 0; i < n; i++) {
           var v = f[i];
           if (v > 1) v = 1; else if (v < -1) v = -1;
-          out[c + i * ch] = (v * 0.85 * 32767) | 0;  // 0.85 衰减防削波
+          out[c + i * ch] = (v * 0.85 * 32767) | 0;
         }
       }
       send({ type: 'pcm', frames: n, channels: ch }, out.buffer);
@@ -60,4 +106,46 @@ Interceptor.attach(readFloat, {
     } catch (e) { send({ type: 'pcm-err', msg: e.message }); }
   }
 });
+
+// ---- 虚拟时钟加速（可选）----
+// 原理：播放器的解码循环由时间驱动（定时器/进度比较）——加速时间函数后播放器
+// 认为时间流逝更快 → 不断请求解码 → 解码器快速吐 PCM → 我们拿到全部数据
+// 实现：锚点式加速（保持绝对时间连续 + 加速增量；多函数共享同一锚点避免不同步）
+var vclock = { on: false, factor: 8, t0: 0 };
+var boostedFns = [];
+
+function hookTimeFn(modName, fnName) {
+  try {
+    var m = Process.getModuleByName(modName);
+    var addr = m.getExportByName(fnName);
+    Interceptor.attach(addr, {
+      onLeave: function (ret) {
+        if (!vclock.on) return;
+        try {
+          var real = ret.toUInt32();
+          var elapsed = Date.now() - vclock.t0;              // 开启后的真实耗时
+          var extra = elapsed * (vclock.factor - 1);         // 额外虚拟时间
+          ret.replace(ptr(((real + extra) >>> 0)));
+        } catch (e) {}
+      }
+    });
+    boostedFns.push(modName + '!' + fnName);
+  } catch (e) {}
+}
+
+rpc.exports = {
+  enableClockBoost: function (factor) {
+    vclock.factor = factor || 8;
+    vclock.t0 = Date.now();
+    vclock.on = true;
+    if (!boostedFns.length) {
+      hookTimeFn('kernel32.dll', 'GetTickCount');
+      hookTimeFn('winmm.dll', 'timeGetTime');
+    }
+    send({ type: 'clock-boost', on: true, factor: vclock.factor, hooked: boostedFns.join(',') });
+    return boostedFns;
+  },
+  disableClockBoost: function () { vclock.on = false; send({ type: 'clock-boost', on: false }); return true; }
+};
+
 send({ type: 'hook-ok' });
