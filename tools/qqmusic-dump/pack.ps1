@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Path (Join-Path $stage 'qqmusic-dump') -Force | Ou
 New-Item -ItemType Directory -Path (Join-Path $stage 'music-tools') -Force | Out-Null
 
 # 录音工具
-foreach ($f in @('qqmusic-recorder.py', '_hook.py', '_hook_js.txt', 'recorder-gui.py', 'recorder.ps1', 'README.md')) {
+foreach ($f in @('qqmusic-recorder.py', '_hook.py', '_hook_js.txt', 'recorder-gui.py', 'recorder.ps1', '启动录音器.bat', 'README.md')) {
     $p = Join-Path $src $f
     if (Test-Path $p) { Copy-Item $p (Join-Path $stage 'qqmusic-dump\') -Force }
 }

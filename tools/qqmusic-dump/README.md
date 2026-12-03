@@ -72,16 +72,36 @@ hook 点：qmp_ogg.dll!qmp_ov_read_float
 - QQ音乐版本升级可能改变 `qmp_ogg.dll` 的导出（届时需重新探测）
 - 录音文件不入库（`.gitignore`: `tools/qqmusic-dump/*.wav|*.pcm`）
 
-## GUI（exe 版）
+## GUI（三种启动方式，任选）
+
+### 方式 A：bat 启动器（**推荐——最稳**）
 
 ```
-tools/qqmusic-dump/dist/qqmusic-recorder/qqmusic-recorder.exe   # onedir 模式，双击运行
-（注意：必须保持整个 qqmusic-recorder 目录完整——依赖在 _internal\ 中）
+双击  qqmusic-dump\启动录音器.bat
+```
+- 用 `D:\Python\pythonw.exe` 直接跑 `qqmusic-recorder.py`（无黑窗）
+- **优势**：frida 在 python 直跑下 100% 正常（已验证）；无需打包
+- 前提：Python 在 `D:\Python`（否则改 bat 里的 PY 路径）
+
+### 方式 B：onedir exe
+
+```
+tools/qqmusic-dump/dist/qqmusic-recorder/qqmusic-recorder.exe
+（必须保持整个目录完整——依赖在 _internal\）
+```
+- 已做 frida TEMP 重定向（`D:\Temp`），修复了 `error creating directory ... Permission denied`
+
+### 方式 C：python 直跑
+
+```powershell
+D:\Python\python.exe tools\qqmusic-dump\qqmusic-recorder.py
 ```
 
-**为什么是 onedir 而不是单文件 exe**（2026-12-04）：
-- 本机 onefile 模式报 `Could not create temporary directory!`（PyInstaller 需解压到 %TEMP%，被环境拦截；C 盘仅剩 3.6GB）
-- onedir 无需解压临时目录，启动即用（178MB 目录 / 压缩包 67.6MB）
+**打包踩坑记录**（2026-12-04）：
+- onefile 模式：`Could not create temporary directory!`（%TEMP% 被环境拦截 / C 盘仅剩 3.6GB）
+- onedir 模式 + frida：`frida-xxx: Permission denied`——PyInstaller 环境下 frida 临时目录解析异常
+  → 修复：GUI 源码在 `import frida` 前将 `TEMP/TMP/tempfile.tempdir` 重定向到 `D:\Temp`
+- 最稳：bat 启动器（python 直跑）
 
 - 界面样式参考 SuzerainGUI：顶部工具栏（输出目录/刷新/检测/时钟加速）→ 左侧树导航 + 右侧卡片（状态/当前曲目/最近保存/日志）→ 底部按钮栏
 - 首次运行需 QQ音乐已启动；「检测QQ音乐」确认 pid
