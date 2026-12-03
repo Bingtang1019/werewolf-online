@@ -65,6 +65,7 @@ Interceptor.attach(fnReadFloat, {
       state.inited = false;   // 重新读格式
     }
     state.lastVf = vf;
+    state.currentVf = vf;   // fastDecode 用
     state.lastVfTime = now;
 
     // 新轨道/首次：读格式 + 标签
@@ -107,7 +108,55 @@ Interceptor.attach(fnReadFloat, {
   }
 });
 
-// ---- 虚拟时钟加速（可选）----
+// ---- 主动驱动解码（真正的"加速"）：不等播放，直接 seek(0) + 循环 read_float ----
+// 原理：拿到当前 vf（解码器实例）后，主动从 0 开始全速解码整首——不受播放速度限制
+// 注：会与播放器争用同一 vf（可能爆音/跳变）——加速模式预期行为
+var fnSeek = mod.getExportByName('qmp_ov_time_seek');
+var fnTotal = mod.getExportByName('qmp_ov_time_total');
+var nativeReadFloat = new NativeFunction(fnReadFloat, 'long', ['pointer', 'pointer', 'int', 'pointer']);
+var nativeSeek = new NativeFunction(fnSeek, 'long', ['pointer', 'double']);
+var nativeTotal = new NativeFunction(fnTotal, 'double', ['pointer', 'int']);
+
+rpc.exports.fastDecode = function () {
+  var vf = state.currentVf;
+  if (!vf) { send({ type: 'fast-decode', ok: false, err: 'no-vf（先播放一下再开始）' }); return false; }
+  try {
+    var total = 0;
+    try { total = nativeTotal(vf, -1); } catch (e) {}
+    send({ type: 'fast-decode-begin', total: total });
+    var pcmOut = Memory.alloc(Process.pointerSize);
+    var bitstream = Memory.alloc(4);
+    var t0 = Date.now();
+    var frames = 0, chunks = 0;
+    // 从 0 开始（seek 失败则直接读——尽力而为）
+    try { nativeSeek(vf, 0.0); } catch (e) { send({ type: 'fast-decode', ok: false, err: 'seek: ' + e.message }); return false; }
+    while (chunks < 40000) {
+      var n = nativeReadFloat(vf, pcmOut, 4096, bitstream);
+      if (n <= 0) break;
+      var ch = state.channels;
+      var pp = pcmOut.readPointer();          // float**（声道指针数组）
+      var out = new Int16Array(n * ch);
+      for (var c = 0; c < ch; c++) {
+        var fp = pp.add(c * Process.pointerSize).readPointer();
+        var f = new Float32Array(fp.readByteArray(n * 4));
+        for (var i = 0; i < n; i++) {
+          var v = f[i];
+          if (v > 1) v = 1; else if (v < -1) v = -1;
+          out[c + i * ch] = (v * 0.85 * 32767) | 0;
+        }
+      }
+      send({ type: 'pcm', frames: n, channels: ch }, out.buffer);
+      frames += n; chunks++;
+    }
+    send({ type: 'fast-decode', ok: true, frames: frames, ms: Date.now() - t0, total: total });
+    return true;
+  } catch (e) {
+    send({ type: 'fast-decode', ok: false, err: e.message });
+    return false;
+  }
+};
+
+// ---- 虚拟时钟加速（可选，作为 fastDecode 的补充）----
 // 原理：播放器的解码循环由时间驱动（定时器/进度比较）——加速时间函数后播放器
 // 认为时间流逝更快 → 不断请求解码 → 解码器快速吐 PCM → 我们拿到全部数据
 // 实现：锚点式加速（保持绝对时间连续 + 加速增量；多函数共享同一锚点避免不同步）
@@ -133,19 +182,17 @@ function hookTimeFn(modName, fnName) {
   } catch (e) {}
 }
 
-rpc.exports = {
-  enableClockBoost: function (factor) {
-    vclock.factor = factor || 8;
-    vclock.t0 = Date.now();
-    vclock.on = true;
-    if (!boostedFns.length) {
-      hookTimeFn('kernel32.dll', 'GetTickCount');
-      hookTimeFn('winmm.dll', 'timeGetTime');
-    }
-    send({ type: 'clock-boost', on: true, factor: vclock.factor, hooked: boostedFns.join(',') });
-    return boostedFns;
-  },
-  disableClockBoost: function () { vclock.on = false; send({ type: 'clock-boost', on: false }); return true; }
+rpc.exports.enableClockBoost = function (factor) {
+  vclock.factor = factor || 8;
+  vclock.t0 = Date.now();
+  vclock.on = true;
+  if (!boostedFns.length) {
+    hookTimeFn('kernel32.dll', 'GetTickCount');
+    hookTimeFn('winmm.dll', 'timeGetTime');
+  }
+  send({ type: 'clock-boost', on: true, factor: vclock.factor, hooked: boostedFns.join(',') });
+  return boostedFns;
 };
+rpc.exports.disableClockBoost = function () { vclock.on = false; send({ type: 'clock-boost', on: false }); return true; };
 
 send({ type: 'hook-ok' });

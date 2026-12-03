@@ -106,6 +106,7 @@ class App:
         self.chunks = []
         self.lock = threading.Lock()
         self.recording = False
+        self.fast_started = False
         self.t0 = None
         self.ch = 2
         self.rate = 44100
@@ -138,14 +139,10 @@ class App:
         tk.Button(bar, text='…', font=F_UI, width=3, command=self.pick_out).pack(side='left')
         tk.Button(bar, text='刷新列表', font=F_UI, command=self.refresh_files).pack(side='left', padx=(8, 0))
         tk.Button(bar, text='检测QQ音乐', font=F_UI, command=self.detect).pack(side='left', padx=4)
-        # 加速
+        # 加速解码（主动驱动解码器）
         self.var_boost = tk.BooleanVar(value=False)
-        self.var_factor = tk.StringVar(value='8')
-        tk.Checkbutton(bar, text='时钟加速', variable=self.var_boost, bg=C_BG, font=F_UI,
-                       command=self.toggle_boost).pack(side='left', padx=(8, 0))
-        tk.Spinbox(bar, from_=2, to=64, textvariable=self.var_factor, width=4, font=F_UI,
-                   command=self.toggle_boost).pack(side='left')
-        tk.Label(bar, text='x', bg=C_BG, font=F_UI).pack(side='left')
+        tk.Checkbutton(bar, text='⚡ 加速解码', variable=self.var_boost, bg=C_BG, font=F_UI,
+                       command=lambda: self.logmsg('加速解码: ' + ('开（全速解整首，如需停止请手动）' if self.var_boost.get() else '关'))).pack(side='left', padx=(8, 0))
 
     # ---------- 主体 ----------
     def _body(self):
@@ -256,18 +253,7 @@ class App:
         self.log.configure(state='disabled')
 
     def toggle_boost(self):
-        try:
-            if not self.script:
-                return
-            if self.var_boost.get():
-                f = int(self.var_factor.get() or '8')
-                self.script.exports_sync.enable_clock_boost(f)
-                self.logmsg('⏩ 时钟加速开 x%d（实验：播放器时间快进）' % f)
-            else:
-                self.script.exports_sync.disable_clock_boost()
-                self.logmsg('时钟加速关')
-        except Exception as e:
-            self.logmsg('加速切换失败: %s' % e)
+        pass   # 由 _start_fast_decode 代替
 
     # ---------- 保存 ----------
     def flush(self):
@@ -321,6 +307,19 @@ class App:
             elif kind == 'pcm' and data:
                 with self.lock:
                     self.chunks.append(bytes(data))
+                if self.var_boost.get() and self.recording and not self.fast_started:
+                    self._start_fast_decode()
+            elif kind == 'fast-decode-begin':
+                self.lbl_meta.configure(text='⚡ 全速解码中（总时长 %.1fs）…' % (payload.get('total') or 0))
+                self.logmsg('⚡ 全速解码开始（总时长 %.1fs）' % (payload.get('total') or 0))
+            elif kind == 'fast-decode':
+                if payload.get('ok'):
+                    frames = payload.get('frames', 0)
+                    self.logmsg('⚡ 解码完成: %d 帧 / %.1fs 音频 / 耗时 %dms' % (frames, frames / max(1, self.rate), payload.get('ms', 0)))
+                else:
+                    self.logmsg('⚡ 加速解码失败: %s' % payload.get('err'))
+                if self.recording:
+                    self.stop()
             elif kind == 'clock-boost':
                 self.logmsg('⏩ 加速: %s x%s' % (payload.get('on'), payload.get('factor')))
             elif kind == 'call':
@@ -370,14 +369,30 @@ class App:
                 self.chunks = []
             self.saved = []
             self.recording = True
+            self.fast_started = False
             self.t0 = time.time()
             self.btn_start.configure(state='disabled')
             self.btn_stop.configure(state='normal')
-            self.lbl_meta.configure(text='录音中——在 QQ音乐播放歌曲…')
-            self.logmsg('--- 开始录音 ---')
+            if self.var_boost.get():
+                self.lbl_meta.configure(text='⚡ 加速模式——等待播放以获取解码器…')
+            else:
+                self.lbl_meta.configure(text='录音中——在 QQ音乐播放歌曲…')
+            self.logmsg('--- 开始录音%s ---' % ('（加速解码）' if self.var_boost.get() else ''))
         except Exception as e:
             messagebox.showerror('启动失败', str(e))
             self.btn_start.configure(state='normal')
+
+    def _start_fast_decode(self):
+        """后台线程调用 fastDecode（全速解整首，阻塞直到完成）"""
+        self.fast_started = True
+        self.logmsg('⚡ 已获取解码器——开始全速解码…')
+
+        def worker():
+            try:
+                self.script.exports_sync.fast_decode()
+            except Exception as e:
+                self.msgq.put(('err', 'fastDecode: ' + str(e), None))
+        threading.Thread(target=worker, daemon=True).start()
 
     def stop(self):
         self.recording = False
